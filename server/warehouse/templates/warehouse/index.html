@@ -1,0 +1,252 @@
+{% load static %}<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>창고 로봇 관제</title>
+  <link rel="stylesheet" href="{% static 'warehouse/style.css' %}?v={{ static_version }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">◆</span>
+    <div>
+      <h1>창고 로봇 관제</h1>
+      <p class="sub">TurtleBot3 Waffle Pi · A* + Frenet 주행</p>
+    </div>
+  </div>
+  <div class="top-status">
+    <select id="robot-select" class="robot-select" title="조작할 로봇 (브리지 이름). 이동, 정지, 위치 지정 등이 이 로봇으로 감" hidden></select>
+    <span id="top-robot" class="badge top-robot" title="로봇 상태 · 배터리 (휴대폰에서만 표시)"></span>
+    <span id="run-mode" class="badge" hidden></span>
+    <span id="ws-status" class="badge off">서버 연결 안 됨</span>
+  </div>
+</header>
+
+<main>
+  <!-- Map -->
+  <section id="map-panel" class="panel">
+    <div id="map-toolbar">
+      <div class="segmented" role="group" aria-label="지도 모드">
+        <button data-mode="view" class="mode active"><span class="ico">◉</span>보기</button>
+        <button data-mode="goto" class="mode"><span class="ico">➤</span>여기로 이동</button>
+        <button data-mode="add" class="mode"><span class="ico">＋</span>위치 추가</button>
+        <button data-mode="initpose" class="mode"><span class="ico">⌖</span>초기 위치 지정</button>
+        <button data-mode="zone" class="mode" title="A* 가 피하는 사각형 구역 (위치 추정에는 영향 없음)"><span class="ico">▨</span>금지 구역</button>
+        <button data-mode="wall" class="mode" title="A* 가 넘지 않는 선"><span class="ico">┃</span>가상 벽</button>
+      </div>
+      <span id="mode-hint">모드를 고르세요</span>
+    </div>
+    <div id="canvas-wrap">
+      <canvas id="map" class="pan"></canvas>
+      <div id="no-map" hidden>아직 맵이 없습니다 — 로봇 주변 8m 격자(1칸 = 1m)를 표시합니다. SLAM 이 첫 맵을 만들면 맵 크기에 맞춰 바뀝니다.</div>
+      <button id="btn-estop" class="estop" title="즉시 정지하고 진행 중인 작업을 취소">■ 비상정지</button>
+      <button id="btn-legend" class="legend-toggle" aria-expanded="false" title="지도 기호 설명">범례</button>
+      <div class="legend">
+        <span><i class="lgd robot"></i>로봇</span>
+        <span><i class="lgd path"></i>경로 (A*)</span>
+        <span><i class="lgd plan"></i>Frenet 궤적</span>
+        <span><i class="lgd loc"></i>위치</span>
+        <span><i class="lgd home"></i>홈</span>
+        <span><i class="lgd goal"></i>목표</span>
+        <span><i class="lgd scan"></i>LiDAR (실시간)</span>
+        <span><i class="lgd obs"></i>움직이는 물체</span>
+        <span><i class="lgd obs-still"></i>멈춘 물체(지도에 없음)</span>
+        <span><i class="lgd mem"></i>맵에 없는 장애물</span>
+        <span><b class="lgd-x">✕</b>부딪힌 곳</span>
+        <span><i class="lgd zone"></i>금지 구역</span>
+      </div>
+    </div>
+    <div id="cursor-pos">&nbsp;</div>
+  </section>
+
+  <!-- Right panel -->
+  <aside>
+    <section class="card robot-card">
+      <div class="card-head">
+        <h2>로봇 <span id="robot-name" class="muted"></span></h2>
+        <span id="robot-state" class="badge">-</span>
+      </div>
+      <div class="battery-row" id="battery-row">
+        <div class="battery-bar"><div id="battery-fill"></div></div>
+        <span id="battery"></span>
+      </div>
+      <div id="health" class="health"></div>
+      <p id="robot-message"></p>
+    </section>
+
+    <section class="card" id="task-card">
+      <div class="card-head"><h2>작업</h2><span id="task-status" class="muted small"></span></div>
+      <ol id="task-steps" class="timeline"><li class="muted">없음</li></ol>
+      <div id="wait-actions" class="wait-actions" hidden>
+        <button id="btn-confirm" class="primary lg">✓ 적재 완료</button>
+        <button id="btn-force" class="outline" hidden title="YOLO 확인 없이 다음 경유지로 (그때 개수는 기록에 남음)">⏭ 다음 경유지로 (확인 없이)</button>
+      </div>
+      <div id="step-actions" class="btn-row two" hidden>
+        <button id="btn-retry" title="실패한 단계를 다시 시도">↻ 재시도</button>
+        <button id="btn-skip" title="이 단계를 건너뛰고 다음으로">⤼ 건너뛰기</button>
+      </div>
+      <div class="btn-row two">
+        <button id="btn-home" class="outline">⌂ 홈 복귀</button>
+        <button id="btn-cancel" class="danger-soft">✕ 작업 취소</button>
+      </div>
+      <div class="btn-row two">
+        <button id="btn-reset" class="ghost" hidden title="오류 상태만 풀고 대기로">오류 해제</button>
+        <button id="btn-reset-robot" class="ghost" title="작업 취소, 정지, 시뮬레이션이면 로봇을 출발 위치에 바로 세움">⟲ 상태 초기화</button>
+      </div>
+    </section>
+
+    <section class="card" id="order-card">
+      <div class="card-head"><h2>주문</h2><span class="links"><a href="/order" target="_blank" class="small">사용자 화면 ↗</a>
+        <a href="/robot" target="_blank" class="small">로봇 화면 ↗</a></span></div>
+      <p class="muted small" title="섹션마다 실은 뒤 &quot;적재 완료&quot;를 누르면 YOLO 로 그 섹션 물건 개수를 확인하고, 다르면 태블릿이 물어봅니다 (사람이 확인했으면 그대로 보냄)">홈 → 물건 구역(빠른 순서) → 받을 곳 → 홈. 구역마다 YOLO 로 개수 확인.</p>
+      <label class="field-inline">받을 곳 <select id="order-dropoff"></select></label>
+      <div id="order-items" class="order-items"></div>
+      <p id="order-preview" class="muted small"></p>
+      <button id="btn-order" class="primary lg wide">주문 시작</button>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>위치</h2><button id="btn-set-home" class="small" title="로봇이 지금 있는 위치와 방향을 홈으로 저장">⌂ 현재 위치를 홈으로</button></div>
+      <ul id="locations"></ul>
+    </section>
+
+    <section class="card" id="loc-form-card" hidden>
+      <div class="card-head"><h2 id="loc-form-title">위치 추가</h2></div>
+      <form id="loc-form">
+        <input type="hidden" name="id">
+        <label>이름 <input name="name" required maxlength="100"></label>
+        <label>종류
+          <select name="kind">
+            <option value="pickup">물류 위치</option>
+            <option value="home">홈(복귀 위치)</option>
+            <option value="dropoff">사람 위치(수령)</option>
+          </select>
+        </label>
+        <label>카메라 인식 라벨 <input name="cargo" maxlength="200" placeholder="비우면 위치 이름. 섹션은 쉼표로 여러 개 (예: led_red, led_green)"></label>
+        <div class="grid3">
+          <label>x(m) <input name="x" type="number" step="0.01" required></label>
+          <label>y(m) <input name="y" type="number" step="0.01" required></label>
+          <label>방향(°) <input name="yaw_deg" type="number" step="1" value="0"></label>
+        </div>
+        <div class="btn-row two">
+          <button type="submit" class="primary">저장</button>
+          <button type="button" id="loc-form-cancel" class="outline">닫기</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2>금지 구역</h2></div>
+      <ul id="zones"></ul>
+      <p class="model-note" title="로봇이 구역 안에 있으면 0.35m 주변은 빼고 계획해서 빠져나옵니다">경로 계획(A*)만 피함 · 수동 조작·위치 추정과는 무관</p>
+    </section>
+
+    <section class="card" id="teleop-card">
+      <div class="card-head"><h2>수동 조작</h2><span class="muted small">맵 만들기 등에 사용</span></div>
+      <p class="muted small" title="앞뒤가 막히면 그쪽으로는 가지 않습니다. 작업 중에는 쓸 수 없습니다.">누르고 있는 동안만 움직임 · 키보드: 방향키 / WASD ('키보드 사용' 켠 동안)</p>
+      <div class="teleop">
+        <div class="teleop-pad">
+          <button data-tv="1" data-tw="0.6" title="앞으로 가며 왼쪽" class="diag">◤</button><button data-tv="1" data-tw="0" title="앞으로">▲</button><button data-tv="1" data-tw="-0.6" title="앞으로 가며 오른쪽" class="diag">◥</button>
+          <button data-tv="0" data-tw="1" title="제자리에서 왼쪽으로 돌기">⟲</button><button id="teleop-stop" class="danger" title="정지">■</button><button data-tv="0" data-tw="-1" title="제자리에서 오른쪽으로 돌기">⟳</button>
+          <span></span><button data-tv="-1" data-tw="0" title="뒤로">▼</button><span></span>
+        </div>
+        <div class="teleop-opts">
+          <label>속도
+            <select id="teleop-speed">
+              <option value="0.08">느리게 (0.08 m/s)</option>
+              <option value="0.15" selected>보통 (0.15 m/s)</option>
+              <option value="0.2">빠르게 (0.2 m/s)</option>
+            </select>
+          </label>
+          <label class="check keys-only"><input type="checkbox" id="teleop-keys"> 키보드 사용</label>
+          <p id="teleop-status" class="muted small"></p>
+        </div>
+      </div>
+    </section>
+
+    <details class="card collapsible" id="runner-card" open>
+      <summary class="card-head"><h2>실행 모드</h2><span class="chev">▾</span></summary>
+      <p id="runner-current" class="muted">-</p>
+      <div class="grid2 fields">
+        <label>로봇
+          <select id="runner-robot">
+            <option value="sim">시뮬레이션 (Gazebo)</option>
+            <option value="real">실물 TurtleBot3</option>
+          </select>
+        </label>
+        <label>맵 (AMCL)
+          <select id="runner-map"></select>
+        </label>
+      </div>
+      <label class="fields" id="runner-world-row">시뮬레이션 월드
+        <select id="runner-world"></select>
+      </label>
+      <p id="runner-world-hint" class="model-note"></p>
+      <label class="check" title="config/amcl_hall.yaml: 지도에 없는(옮겨진 의자, 사람 다리) 빔에 너그러운 위치 추정 설정. 작은 방은 끄세요"><input type="checkbox" id="runner-amcl-hall"> 강당/교실용 위치 추정 (AMCL)</label>
+      <div class="btn-row two">
+        <button id="btn-run-amcl" class="primary" title="선택한 맵으로 map_server + AMCL 실행 (시뮬레이션은 초기 위치 자동)">맵 사용 (AMCL)</button>
+        <button id="btn-run-slam" class="outline" title="SLAM 으로 새 맵 만들기">맵 만들기 (SLAM)</button>
+      </div>
+      <div class="btn-row two">
+        <button id="btn-auto-localize" title="제자리에서 한 바퀴 돌며(애매하면 조금 이동) 모은 LiDAR 스캔으로 맵 전체에서 위치를 찾아 초기 위치로 지정">⌖ 위치 자동 찾기</button>
+        <button id="btn-explore" title="SLAM 모드: 미탐색 경계(프론티어)로 자동으로 이동하며 맵 만들기 (최대 30분)">✦ 자동 탐색</button>
+        <button id="btn-explore-stop" class="danger" hidden>■ 탐색 중지</button>
+        <button id="btn-save-map" class="primary" hidden title="지금까지 만든 맵을 ~/maps 에 저장하고 정리">맵 저장</button>
+      </div>
+      <button id="btn-run-stop" class="ghost wide" title="ROS 노드와 시뮬레이션 정지 (웹 서버는 유지)">전체 정지</button>
+      <p id="runner-busy" class="busy"></p>
+    </details>
+
+    <p class="group-label">시험 · 튜닝</p>
+    <details class="card collapsible" id="yolo-card">
+      <summary class="card-head"><h2>카메라 검출 (YOLO)</h2><span class="head-right"><span id="yolo-state" class="badge">-</span><span class="chev">▾</span></span></summary>
+      <p class="muted small">주문 중에는 섹션·사람 위치에 서 있을 때 자동으로 켜고 끕니다. 여기는 시험용입니다.</p>
+      <div id="yolo-classes" class="yolo-classes" title="/yolo/counts 의 클래스별 개수 (현재 프레임)" hidden></div>
+      <div class="btn-row three">
+        <button id="btn-yolo-on" title="검출기 enabled=true: 카메라 영상을 받아 추론, 검출 영상(/yolo/image_raw)과 개수(/yolo/counts) 발행">▶ YOLO 시작</button>
+        <button id="btn-yolo-off" title="검출기 enabled=false: 카메라 영상 구독, 추론, 발행을 모두 멈춤 (모델은 메모리에 남아 다시 시작이 빠름, 로봇 카메라 발행은 그대로)">■ YOLO 정지</button>
+        <button id="btn-yolo-capture" class="ghost" title="다음 검출 장면을 PNG 한 장으로 저장 (~/camera_dataset/captures)">📷 장면 캡처</button>
+      </div>
+      <p id="yolo-summary" class="yolo-summary"></p>
+      <p id="yolo-counts" class="yolo-counts muted small" title="/yolo/counts 원문 (현재 프레임의 클래스별 개수)"></p>
+      <p id="yolo-timing" class="yolo-timing muted small"></p>
+      <div id="yolo-loading" class="yolo-loading" hidden>
+        <div class="spinner"></div>
+        <div><strong id="yolo-loading-title"></strong><div id="yolo-loading-time" class="muted small"></div></div>
+      </div>
+    </details>
+
+    <details class="card collapsible" id="params-card">
+      <summary class="card-head"><h2>주행 파라미터</h2><span class="chev">▾</span></summary>
+      <p class="muted small" title="메모리에서만 바뀌므로 다시 시작하면 params.yaml 값으로 돌아갑니다. 노란 칸 = 시작 값과 다름 (↺ 로 되돌림)">Enter 로 바로 반영 (주행 중에도), 다시 시작하면 params.yaml 값으로.</p>
+      <div id="params-list" class="params-list"></div>
+    </details>
+
+    <details class="card collapsible" open>
+      <summary class="card-head"><h2>기록</h2><span class="chev">▾</span></summary>
+      <ul id="logs"></ul>
+    </details>
+  </aside>
+</main>
+
+<div id="toast" hidden></div>
+<!-- Waiting screen while switching run mode (build map / use map / stop all): covers the whole page since the map and cards are not needed -->
+<div id="run-overlay" class="run-overlay" hidden>
+  <div class="run-box">
+    <div class="run-head"><div id="run-spinner" class="spinner big"></div><div>
+      <h2 id="run-title"></h2>
+      <div class="run-time"><span id="run-elapsed">0.0</span>초<span id="run-prev" class="muted small"></span></div>
+    </div></div>
+    <ol id="run-steps" class="run-steps"></ol>
+    <p id="run-line" class="run-line muted small"></p>
+    <p id="run-result" class="run-result" hidden></p>
+    <div class="run-actions">
+      <button id="run-hide" class="ghost" title="대기 화면만 닫음 (실행은 계속, 실행 모드 카드에서 확인)">화면 숨기기</button>
+      <button id="run-close" class="primary" hidden>닫기</button>
+    </div>
+  </div>
+</div>
+<script src="{% static 'warehouse/app.js' %}?v={{ static_version }}"></script>
+</body>
+</html>
