@@ -60,7 +60,7 @@ warehouse_bridge:
       max_diameter: 0.8       # Clusters larger than this (walls etc.) are not treated as obstacles
       min_radius: 0.05
       gate: 0.55              # Within this distance of a previous track -> same object
-      min_hits: 5             # Must be seen this many times in a row to be confirmed
+      min_hits: 5             # Confirmed after this many detections in total (1 at creation + 4 matches). Not "in a row": a miss does not reset hits
       max_misses: 5
       accel_noise: 1.8
       meas_noise: 0.13
